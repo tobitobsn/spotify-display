@@ -924,6 +924,7 @@ static bool viewAvailable(View v) {
   if (v == View::Cover) return !SPLIT_SCREEN;
   if (v == View::Timetable) return !SPLIT_SCREEN && timetableConfigured();
   if (v == View::Calendar) return SPLIT_SCREEN && calendarConfigured();
+  if (v == View::Football) return SHOW_FOOTBALL;
   return true;
 }
 
@@ -1009,7 +1010,7 @@ static void handleSerial() {
       setView(view == View::Timetable ? HOME : View::Timetable);
     } else if (line == "CALENDAR" && viewAvailable(View::Calendar)) {
       setView(view == View::Calendar ? HOME : View::Calendar);
-    } else if (line == "FOOTBALL") {
+    } else if (line == "FOOTBALL" && viewAvailable(View::Football)) {
       setView(view == View::Football ? HOME : View::Football);
     } else if (line == "PING") {
       Serial.println(SPLIT_SCREEN ? "PONG spotify-display 7 Zoll" : "PONG spotify-display 3.2 Zoll");

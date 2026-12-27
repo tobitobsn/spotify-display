@@ -90,6 +90,9 @@ static constexpr int px(int v) { return SPLIT_SCREEN ? v * 3 / 2 : v; }
 #define CALENDAR_RETRY_MS   (2 * 60 * 1000)
 
 // Fussball (Vereine stehen in football.cpp)
+#ifndef SHOW_FOOTBALL
+#define SHOW_FOOTBALL 1  // setup.py setzt 0 bei FUSSBALL=nein
+#endif
 #define FOOTBALL_REFRESH_MS (30 * 60 * 1000)
 #define FOOTBALL_LIVE_MS    (60 * 1000)     // waehrend eines Spiels
 #define FOOTBALL_TABLE_MS   (2 * 60 * 60 * 1000)

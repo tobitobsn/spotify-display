@@ -283,7 +283,11 @@ def update(env):
     if not tools:
         sys.exit("espota.py nicht gefunden. Ist der ESP32-Core für arduino-cli installiert?")
     build = root / "build" / ("ota7" if large else "ota")
-    subprocess.run(["arduino-cli", "compile", *(["-b", FQBN_7] if large else []), "--build-path", str(build), str(root / "spotify_display")], check=True)
+    options = []
+    if env.get("FUSSBALL", "").lower() == "nein":
+        options = ["--build-property", "compiler.cpp.extra_flags=-DSHOW_FOOTBALL=0"]
+    subprocess.run(["arduino-cli", "compile", *(["-b", FQBN_7] if large else []), *options,
+                    "--build-path", str(build), str(root / "spotify_display")], check=True)
     result = subprocess.run([sys.executable, str(tools[-1]), "-r", "-i", address, "-a", password,
                              "-f", str(build / "spotify_display.ino.bin")])
     if result.returncode:

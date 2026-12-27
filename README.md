@@ -78,6 +78,9 @@ oder verlorene Plätze), das nächste Spiel und das letzte Ergebnis, während ei
 Tore zuerst). Geladen wird nur bei offener Ansicht, alle 30 Minuten und bei einem laufenden
 Spiel jede Minute. Quelle: `vereine.oefb.at`; die Vereine stehen in `spotify_display/football.cpp`.
 
+Wer die Ansicht nicht braucht, trägt in der `.env`-Datei `FUSSBALL=nein` ein und startet
+`python3 setup.py update`.
+
 Die Vereinswappen sind geschützt und deshalb nicht im Repository. `python3 tools/make_crests.py`
 (benötigt Pillow) lädt sie vor dem Bauen für den Eigengebrauch, samt allen
 Gegnern der Saison. Ohne sie erscheinen nur die Namen. Nach einer Auslosung oder zur neuen
