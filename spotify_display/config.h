@@ -40,3 +40,7 @@
 #define WEATHER_REFRESH_MS (10 * 60 * 1000)
 #define WEATHER_RETRY_MS   (60 * 1000)
 #define WEATHER_STALE_S    (2 * 3600)  // aeltere Messwerte: Uhrzeit orange
+
+// Stundenplan (Zugangsdaten kommen ueber setup.py)
+#define UNTIS_REFRESH_MS (15 * 60 * 1000)
+#define UNTIS_RETRY_MS   (2 * 60 * 1000)

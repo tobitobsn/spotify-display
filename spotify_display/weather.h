@@ -17,6 +17,8 @@ struct WeatherData {
 };
 
 void weatherBegin();
+// Stellt die Uhr nach der HTTP-Kopfzeile Date
+void clockSet(const String &date);
 // Nur im Netzwerk-Task: ist ein Abruf faellig, und der Abruf selbst.
 bool weatherDue();
 void weatherFetch();

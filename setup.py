@@ -4,6 +4,10 @@
 Liest die Client ID aus .env (SPOTIFY_CLIENT_ID=...). WLAN-Name und Passwort
 werden abgefragt, sofern nicht als WIFI_SSID / WIFI_PASSWORD in .env hinterlegt.
 Zugangsdaten landen nur auf dem Board, nicht in einer Datei.
+
+Mit "python3 setup.py untis" wird nur der Stundenplan (WebUntis) eingerichtet,
+mit "python3 setup.py ota" werden Updates über WLAN eingerichtet (per USB) und
+mit "python3 setup.py update" wird die Firmware gebaut und über WLAN aufgespielt.
 """
 import base64
 import getpass
@@ -24,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 REDIRECT = "http://127.0.0.1:8888/callback"
+COMMANDS = ("untis", "ota", "update")
+HOSTNAME = "spotify-display.local"
 SCOPES = "user-read-playback-state user-modify-playback-state"
 
 
@@ -64,7 +70,7 @@ class Board:
 
 
 def find_board():
-    ports = sys.argv[1:] or sorted(glob.glob("/dev/cu.*usbserial*") + glob.glob("/dev/cu.usbmodem*"))
+    ports = [a for a in sys.argv[1:] if a not in COMMANDS] or sorted(glob.glob("/dev/cu.*usbserial*") + glob.glob("/dev/cu.usbmodem*"))
     for port in ports:
         try:
             board = Board(port)
@@ -130,8 +136,129 @@ def login(client_id):
     return answer["refresh_token"]
 
 
+def untis_config(env):
+    """Meldet sich bei WebUntis an und sucht die Kinder (Elternkonto) bzw. den Schüler."""
+    get = lambda key, short: env.get("WEBUNTIS_" + key) or env.get(short, "")
+    address, user, password = get("URL", "URL"), get("USER", "USERNAME"), get("PASSWORD", "PASSWORD")
+    if not (address and user and password):
+        return None
+    url = urllib.parse.urlparse(address if "//" in address else "https://" + address)
+    host = url.hostname or ""
+    if not host.endswith(".webuntis.com"):
+        sys.exit("WEBUNTIS_URL muss eine Adresse bei webuntis.com sein.")
+    school = urllib.parse.quote(urllib.parse.parse_qs(url.query).get("school", [host.split(".")[0]])[0])
+    session = ""
+
+    def request(path, header="", data=None):
+        # Optionen über stdin, damit das Passwort nicht in der Prozessliste steht
+        options = [f'url = "https://{host}/WebUntis{path}"', 'header = "Content-Type: application/json"']
+        if session:
+            options.append(f'header = "Cookie: JSESSIONID={session}"')
+        if header:
+            options.append(f'header = "{header}"')
+        if data:
+            options.append("data = " + json.dumps(json.dumps(data)))
+        out = subprocess.run(["curl", "-sS", "--max-time", "20", "-K", "-"],
+                             input="\n".join(options), capture_output=True, text=True)
+        return out.stdout
+
+    def rpc(method, params):
+        try:
+            return json.loads(request("/jsonrpc.do?school=" + school,
+                                      data={"id": "1", "jsonrpc": "2.0", "method": method, "params": params}))
+        except ValueError:
+            sys.exit("Keine gültige Antwort von WebUntis.")
+
+    answer = rpc("authenticate", {"user": user, "password": password, "client": "display"})
+    if "result" not in answer:
+        sys.exit(f"WebUntis-Login abgelehnt: {answer.get('error', {}).get('message')}")
+    session = answer["result"]["sessionId"]
+    try:
+        if answer["result"].get("personType") == 5:
+            kids = [{"id": answer["result"]["personId"], "name": ""}]
+        else:
+            data = json.loads(request("/api/rest/view/v1/app/data",
+                                      "Authorization: Bearer " + request("/api/token/new")))
+            kids = [{"id": s["id"], "name": s["displayName"]} for s in data["user"]["students"]]
+    except (ValueError, KeyError):
+        sys.exit("WebUntis liefert zu diesem Konto keine Schüler.")
+    finally:
+        rpc("logout", {})
+    if not kids:
+        sys.exit("Mit diesem WebUntis-Konto ist kein Schüler verknüpft.")
+    # Der gemeinsame Familienname kostet nur Platz
+    words = [k["name"].replace(",", " ").split() for k in kids]
+    common = set(words[0]).intersection(*words[1:]) if len(kids) > 1 else set()
+    for kid, parts in zip(kids, words):
+        # WebUntis liefert "Nachname Vorname"
+        kid["full"] = " ".join([w for w in parts if w not in common] + [w for w in parts if w in common])
+        kid["name"] = " ".join(w for w in parts if w not in common) or " ".join(parts)
+    if len(kids) > 1:
+        names = ", ".join(k["name"] for k in kids)
+        wanted = env.get("WEBUNTIS_CHILD") or input(f"Für wen? {names} (leer = die ersten zwei): ").strip()
+        if wanted:
+            kids = [k for k in kids if k["name"].lower() == wanted.lower()]
+            if not kids:
+                sys.exit(f"„{wanted}“ nicht gefunden. Zur Auswahl: {names}")
+    kids = kids[:2]  # mehr Spalten passen nicht auf das Display
+    for kid in kids:
+        full = kid.pop("full")
+        if len(kids) == 1:
+            kid["name"] = full
+    return {"host": host, "school": school, "user": user, "pass": password, "kids": kids}
+
+
+def send_untis(board, config):
+    answer = board.command("UNTIS " + json.dumps(config, ensure_ascii=False), ["CFG OK", "CFG FEHLER"], 8)
+    if "CFG OK" not in answer:
+        sys.exit("Das Board hat die WebUntis-Daten nicht angenommen. Ist die aktuelle Firmware drauf?")
+    print(f"Stundenplan eingerichtet für {len(config['kids'])} Schüler. Das Display startet neu.")
+
+
+def setup_ota(env):
+    password = env.get("OTA_PASSWORD")
+    if not password:
+        password = secrets.token_urlsafe(24)
+        path = Path(__file__).with_name(".env")
+        old = path.read_text() if path.exists() else ""
+        path.write_text(old + ("\n" if old and not old.endswith("\n") else "") + f"OTA_PASSWORD={password}\n")
+    if "CFG OK" not in find_board().command("OTA " + password, ["CFG OK", "CFG FEHLER"], 8):
+        sys.exit("Das Board hat das Passwort nicht angenommen. Ist die aktuelle Firmware drauf?")
+    print("Updates über WLAN sind eingerichtet, das Passwort steht in .env. Das Display startet neu.")
+
+
+def update(env):
+    password = env.get("OTA_PASSWORD")
+    if not password:
+        sys.exit("In .env fehlt OTA_PASSWORD. Zuerst per USB: python3 setup.py ota")
+    address = next((a for a in sys.argv[1:] if a not in COMMANDS), HOSTNAME)
+    root = Path(__file__).resolve().parent
+    tools = sorted(Path.home().glob("Library/Arduino15/packages/esp32/hardware/esp32/*/tools/espota.py")) or \
+        sorted(Path.home().glob(".arduino15/packages/esp32/hardware/esp32/*/tools/espota.py"))
+    if not tools:
+        sys.exit("espota.py nicht gefunden. Ist der ESP32-Core für arduino-cli installiert?")
+    build = root / "build" / "ota"
+    subprocess.run(["arduino-cli", "compile", "--build-path", str(build), str(root / "spotify_display")], check=True)
+    result = subprocess.run([sys.executable, str(tools[-1]), "-r", "-i", address, "-a", password,
+                             "-f", str(build / "spotify_display.ino.bin")])
+    if result.returncode:
+        sys.exit("Update fehlgeschlagen. Ist das Display an und im selben WLAN? "
+                 "Sonst mit IP-Adresse: python3 setup.py update <IP>")
+    print("Update aufgespielt. Das Display startet neu.")
+
+
 def main():
     env = read_env()
+    if "ota" in sys.argv[1:]:
+        return setup_ota(env)
+    if "update" in sys.argv[1:]:
+        return update(env)
+    if "untis" in sys.argv[1:]:
+        config = untis_config(env)
+        if not config:
+            sys.exit("In .env fehlen WEBUNTIS_URL, WEBUNTIS_USER und WEBUNTIS_PASSWORD.")
+        send_untis(find_board(), config)
+        return
     client_id = env.get("SPOTIFY_CLIENT_ID") or env.get("CLIENT_ID") or input("Spotify Client ID: ").strip()
     if not re.fullmatch(r"[0-9a-f]{32}", client_id):
         sys.exit("Die Client ID muss aus 32 Zeichen (0-9, a-f) bestehen. Bitte .env prüfen.")

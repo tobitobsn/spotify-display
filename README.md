@@ -9,7 +9,7 @@ und Pegelstände. Gesteuert wird per Touch. Läuft auf einem ESP32-Board mit 3,2
 |---|---|
 | nach links wischen | nächster Titel |
 | nach rechts wischen | vorheriger Titel |
-| hoch wischen | nächste Ansicht: Cover → Lyrics → Wetter → Cover |
+| hoch wischen | nächste Ansicht: Cover → Lyrics → Wetter → Stundenplan → Cover |
 | runter wischen | vorherige Ansicht |
 | tippen | Pause / Wiedergabe |
 
@@ -30,6 +30,24 @@ Quellen: Lawinenwarndienst OÖ über `lawinen.at`, Hydrographischer Dienst OÖ �
 `hydro.ooe.gv.at` (ungeprüfte Rohdaten). Die Station steht in `spotify_display/config.h`,
 Pegel und Alarmgrenzen in `spotify_display/weather.cpp`.
 
+### Stundenplan (WebUntis)
+
+Zeigt den heutigen Schultag, nach der letzten Stunde den nächsten (bis 17 Tage voraus).
+Die laufende Stunde ist grün markiert, Entfall rot, Änderungen und Raumwechsel orange.
+Geladen wird nur bei offener Ansicht, alle 15 Minuten. Ohne Einrichtung fehlt die Ansicht.
+
+In `.env` eintragen und `python3 setup.py untis` starten:
+
+    WEBUNTIS_URL=https://<schule>.webuntis.com/WebUntis/?school=<schule>
+    WEBUNTIS_USER=...
+    WEBUNTIS_PASSWORD=...
+    WEBUNTIS_CHILD=...
+
+`WEBUNTIS_CHILD` ist optional: der Vorname, falls ein Elternkonto mehrere Kinder hat.
+
+Es geht nur ein Konto mit eigenem WebUntis-Passwort, keine Anmeldung über Microsoft,
+Google oder die Schule (SSO).
+
 ## Firmware aufspielen
 
 Benötigt [arduino-cli](https://arduino.github.io/arduino-cli/). Getestet mit dem ESP32-Core 3.3.12 unter macOS.
@@ -41,6 +59,16 @@ Benötigt [arduino-cli](https://arduino.github.io/arduino-cli/). Getestet mit de
 Board per USB anschließen, mit `arduino-cli board list` den Port suchen und einsetzen:
 
     arduino-cli compile -u -p <PORT> spotify_display
+
+### Updates über WLAN
+
+Einmal per USB einrichten, danach reicht das WLAN:
+
+    python3 setup.py ota       # per USB: erzeugt ein Passwort (.env) und speichert es auf dem Board
+    python3 setup.py update    # baut die Firmware und spielt sie über WLAN auf
+
+Wird das Display nicht gefunden: `python3 setup.py update <IP>`. Ohne `setup.py ota` bleiben
+Updates über WLAN ausgeschaltet. Die Firmware darf höchstens 1,97 MB groß sein.
 
 Pins, Helligkeit, Ausrichtung und Touch-Empfindlichkeit stehen in `spotify_display/config.h`.
 
@@ -56,8 +84,8 @@ Die Firmware muss bereits auf dem Board sein.
    öffnet den Spotify-Login und überträgt alles auf das Board.
    Wird das Board nicht gefunden: `python3 setup.py <PORT>`.
 
-Das Board kann nur 2,4-GHz-WLAN. WLAN-Passwort und Spotify-Token liegen
-unverschlüsselt im Flash des Boards.
+Das Board kann nur 2,4-GHz-WLAN. WLAN-Passwort, Spotify-Token und
+WebUntis-Zugang liegen unverschlüsselt im Flash des Boards.
 
 ### Anderen Spotify-Nutzer verbinden
 

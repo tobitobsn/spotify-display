@@ -1,5 +1,7 @@
 #include "spotify.h"
 #include "config.h"
+#include "ota.h"
+#include "timetable.h"
 #include "weather.h"
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
@@ -32,7 +34,7 @@ static String coverUrl;
 static String curKey, curTitle, curArtist, curAlbum;
 static uint32_t curDurationMs = 0;
 static bool lyricsWanted = false;
-static bool weatherWanted = false;
+static bool weatherWanted = false, timetableWanted = false;
 static String lyricsKey;
 static Lyrics::Kind lyricsKind = Lyrics::Loading;
 static std::shared_ptr<const Lyrics> sharedLyrics;  // unter mutex
@@ -538,11 +540,15 @@ static void updateLyrics() {
   publishLyrics(lyrics);
 }
 
-static void updateWeather() {
-  if (!weatherWanted || !weatherDue()) return;
+// Wetter und Stundenplan: nur laden, solange die Ansicht offen ist
+static void updateExtras() {
+  bool loadWeather = weatherWanted && weatherDue();
+  bool loadTimetable = timetableWanted && timetableDue();
+  if (!loadWeather && !loadTimetable) return;
   api.end();
   apiClient.stop();  // RAM fuer die zweite TLS-Verbindung freimachen
-  weatherFetch();
+  if (loadWeather) weatherFetch();
+  if (loadTimetable) timetableFetch();
 }
 
 static void run(Command c) {
@@ -592,6 +598,12 @@ static void networkTask(void *) {
   bool online = false;
 
   for (;;) {
+    if (otaRunning()) {
+      api.end();
+      apiClient.stop();
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
     if (WiFi.status() != WL_CONNECTED) {
       online = false;
       setStatus(Status::WifiConnecting);
@@ -622,10 +634,11 @@ static void networkTask(void *) {
         updateLyrics();
         continue;
       }
-      if (c == Command::ShowWeather || c == Command::HideWeather) {
-        weatherWanted = c == Command::ShowWeather;
+      if (c >= Command::ShowWeather) {
+        if (c == Command::ShowWeather || c == Command::HideWeather) weatherWanted = c == Command::ShowWeather;
+        else timetableWanted = c == Command::ShowTimetable;
         // Beim Durchwischen nicht laden, wenn schon das naechste Kommando wartet
-        if (!uxQueueMessagesWaiting(commands)) updateWeather();
+        if (!uxQueueMessagesWaiting(commands)) updateExtras();
         continue;
       }
       if ((int32_t)(backoffUntil - millis()) > 0) {
@@ -645,7 +658,7 @@ static void networkTask(void *) {
 
     poll();
     updateLyrics();
-    updateWeather();
+    updateExtras();
 
     PlayerState s;
     {
@@ -671,6 +684,7 @@ static void networkTask(void *) {
 void spotifyBegin() {
   mutex = xSemaphoreCreateMutex();
   weatherBegin();
+  timetableBegin();
   commands = xQueueCreate(8, sizeof(Command));
   loadConfig();
   if (!ssid.length() || !clientId.length() || !refreshToken.length()) {

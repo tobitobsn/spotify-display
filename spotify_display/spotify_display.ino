@@ -3,13 +3,16 @@
 #include <U8g2lib.h>  // muss vor Arduino_GFX stehen (UTF-8-Schriften)
 #include <Arduino_GFX_Library.h>
 #include <JPEGDEC.h>
+#include <algorithm>
 #include <math.h>
 #include <memory>
 #include <vector>
 #include "config.h"
 #include "opensans.h"
+#include "ota.h"
 #include "spotify.h"
 #include "text.h"
+#include "timetable.h"
 #include "touch.h"
 #include "weather.h"
 
@@ -33,6 +36,8 @@ static const uint16_t TRACK = RGB565(70, 70, 70);
 static const uint16_t GREEN = RGB565(30, 215, 96);
 static const uint16_t ORANGE = RGB565(255, 165, 40);
 static const uint16_t RED = RGB565(255, 80, 70);
+static const uint16_t ROW = RGB565(36, 36, 36);          // Tabellenzeile
+static const uint16_t ROW_NOW = RGB565(18, 74, 40);      // laufende Stunde
 
 static Arduino_DataBus *bus =
     new Arduino_HWSPI(PIN_LCD_DC, PIN_LCD_CS, PIN_SCLK, PIN_MOSI, PIN_MISO);
@@ -51,7 +56,7 @@ static uint32_t noticeAt = 0, noticeMs = 0, serverNoticeAt = 0;
 
 static CoverData *shownCover = nullptr;  // fuer die Rueckkehr aus den Lyrics
 
-enum class View { Cover, Lyrics, Weather };
+enum class View { Cover, Lyrics, Weather, Timetable };
 static View view = View::Cover;
 static bool viewDirty = true;
 static std::shared_ptr<const Lyrics> lyrics;
@@ -66,12 +71,14 @@ static float lyricScroll = 0;            // Bildschirmzeile in der Mitte
 
 static WeatherData weather;
 static uint32_t weatherVersion = 0;
+static std::shared_ptr<const Timetable> timetable;
+static uint32_t timetableVersion = 0;
 
 // ---------- Text ----------
 
-static void printText(const Font &font, const String &s, int x, int y, uint16_t color) {
+static void printText(const Font &font, const String &s, int x, int y, uint16_t color, uint16_t background = BG) {
   Bitmap565 target = {canvas->getFramebuffer(), PAD + SCREEN_W, BAND_H};
-  drawText(target, font, s.c_str(), x, y, color, BG);
+  drawText(target, font, s.c_str(), x, y, color, background);
 }
 
 // Open Sans enthaelt kein Japanisch, Chinesisch und Koreanisch: solche Zeilen
@@ -498,12 +505,119 @@ static void paintWeather(int top) {
   drawCentered("LWD O\u00d6, Hydro O\u00d6", 314 - top, FONT_TIME, DIM);
 }
 
+// ---------- Stundenplan ----------
+
+static String dayTitle(uint32_t date, uint32_t today) {
+  static const char *days[] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
+  static const char *months[] = {"J\u00e4nner", "Februar", "M\u00e4rz", "April", "Mai", "Juni", "Juli",
+                                 "August", "September", "Oktober", "November", "Dezember"};
+  struct tm t = {};
+  t.tm_year = date / 10000 - 1900;
+  t.tm_mon = date / 100 % 100 - 1;
+  t.tm_mday = date % 100;
+  t.tm_hour = 12;
+  t.tm_isdst = -1;
+  mktime(&t);
+  return String(date == today ? "Heute" : days[t.tm_wday]) + ", " + String(t.tm_mday) + ". " + months[t.tm_mon];
+}
+
+static void paintLesson(const Lesson &l, bool past, int x, int width, int y, uint16_t row) {
+  uint16_t color = l.cancelled ? RED : past ? DIM : l.changed ? ORANGE : FG;
+  uint16_t roomColor = past || l.cancelled ? DIM : l.roomChanged ? ORANGE : GREY;
+  int w = textWidth(FONT_LYRIC, l.subject);
+  printText(FONT_LYRIC, l.subject, x, y, color, row);
+  if (l.cancelled) canvas->fillRect(x - 2, y - 8, w + 4, 2, RED);
+  if (width > 150) {  // nur ein Kind: Platz fuer Raumspalte und Klartext
+    printText(FONT_TIME, l.room, x + max(w + 6, 56), y - 1, roomColor, row);
+    const char *label = l.cancelled ? "entf\u00e4llt" : l.changed ? "ge\u00e4ndert" : "";
+    printText(FONT_TIME, label, PAD + SCREEN_W - 14 - textWidth(FONT_TIME, label), y - 1, color, row);
+  } else if (!l.cancelled && w + 6 + textWidth(FONT_TIME, l.room) <= width) {
+    printText(FONT_TIME, l.room, x + w + 6, y - 1, roomColor, row);
+  }
+}
+
+static void paintTimetable(int top) {
+  const Timetable &t = *timetable;
+  time_t clock = time(nullptr);
+  struct tm local;
+  localtime_r(&clock, &local);
+  uint32_t today = (local.tm_year + 1900) * 10000 + (local.tm_mon + 1) * 100 + local.tm_mday;
+  int now = local.tm_hour * 100 + local.tm_min;
+  uint32_t day = t.state == Timetable::Ok ? nextSchoolDay(t.kids, today, now) : 0;
+  if (!day) {
+    drawCentered("Stundenplan", 150 - top, FONT_LYRIC, FG);
+    drawCentered(t.state == Timetable::Loading         ? "Wird geladen \u2026"
+                 : t.state == Timetable::LoginRejected ? "Login abgelehnt"
+                 : t.state == Timetable::Failed        ? "Nicht erreichbar"
+                                                       : "Kein Unterricht in Sicht",
+                 180 - top, FONT_ARTIST, GREY);
+    return;
+  }
+  const bool single = t.kids.size() == 1;
+  const int left = PAD + 66, top0 = 74;  // Fachspalte, erste Tabellenzeile
+  const int columnW = (SCREEN_W - 66 - 6) / t.kids.size();
+  String date = dayTitle(day, today);
+  printText(FONT_LYRIC, single ? t.names[0] : date, PAD + MARGIN, 26 - top, FG);
+  if (single) printText(FONT_TIME, date, PAD + MARGIN, 46 - top, day == today ? GREEN : GREY);
+  if (isStale(t.fetchedAt)) printRight(FONT_TIME, "Stand " + clockTime(t.fetchedAt), 46 - top, ORANGE);
+  printText(FONT_TIME, "Zeit", PAD + MARGIN + 2, 67 - top, DIM);
+  if (single) {
+    printText(FONT_TIME, "Fach", left, 67 - top, DIM);
+    printText(FONT_TIME, "Raum", left + 56, 67 - top, DIM);
+  }
+
+  // Eine Zeile je Beginnzeit, die bei einem der Kinder vorkommt
+  std::vector<uint16_t> starts;
+  for (auto &lessons : t.kids)
+    for (const Lesson &l : lessons)
+      if (l.date == day && std::find(starts.begin(), starts.end(), l.start) == starts.end()) starts.push_back(l.start);
+  std::sort(starts.begin(), starts.end());
+  int rowH = min(30, (SCREEN_H - 4 - top0) / max(1, (int)starts.size()));
+
+  for (size_t r = 0; r < starts.size(); r++) {
+    int rowTop = top0 + r * rowH - top, y = rowTop + (rowH - 3) / 2 + 7;
+    bool running = false, past = day == today;
+    uint16_t accent = 0;
+    for (auto &lessons : t.kids)
+      for (const Lesson &l : lessons) {
+        if (l.date != day || l.start != starts[r]) continue;
+        if (l.end > now) past = false;
+        if (day == today && l.start <= now && l.end > now) running = true;
+        if (single && l.cancelled) accent = RED;
+        else if (single && (l.changed || l.roomChanged)) accent = ORANGE;
+      }
+    if (running && !accent) accent = GREEN;
+    uint16_t row = running ? ROW_NOW : ROW;
+    canvas->fillRoundRect(PAD + 6, rowTop, SCREEN_W - 12, rowH - 3, 4, row);
+    if (accent && !past) canvas->fillRect(PAD + 6, rowTop + 4, 3, rowH - 11, accent);
+    char s[8];
+    snprintf(s, sizeof s, "%d:%02d", starts[r] / 100, starts[r] % 100);
+    printText(FONT_TIME, s, PAD + 55 - textWidth(FONT_TIME, s), y - 1, running ? FG : past ? DIM : GREY, row);
+
+    for (size_t k = 0; k < t.kids.size(); k++)
+      for (const Lesson &l : t.kids[k])
+        if (l.date == day && l.start == starts[r]) {
+          paintLesson(l, day == today && l.end <= now, left + k * columnW, columnW - 4, y, row);
+          break;  // bei Doppelbelegung nur die erste
+        }
+  }
+  if (!single)
+    for (size_t k = 0; k < t.kids.size(); k++) printText(FONT_TIME, t.names[k], left + k * columnW, 67 - top, GREEN);
+}
+
 // ---------- Ansichten ----------
+
+// Ohne WebUntis-Zugang gibt es keinen Stundenplan.
+static View stepView(int step) {
+  int count = timetableConfigured() ? 4 : 3;
+  return (View)(((int)view + step + count) % count);
+}
 
 static void setView(View next) {
   if (next == view) return;
   if (view == View::Lyrics) spotifySend(Command::HideLyrics);
   if (view == View::Weather) spotifySend(Command::HideWeather);
+  if (view == View::Timetable) spotifySend(Command::HideTimetable);
   view = next;
   viewDirty = true;
   if (view == View::Lyrics) {
@@ -512,6 +626,8 @@ static void setView(View next) {
     lyricScroll = lyricTarget();
   } else if (view == View::Weather) {
     spotifySend(Command::ShowWeather);
+  } else if (view == View::Timetable) {
+    spotifySend(Command::ShowTimetable);
   } else {
     showCover();
     paintBands(COVER_H, INFO_H, paintInfo);
@@ -531,13 +647,13 @@ static void handleTouch() {
       showNotice("Zur\u00fcck", 1200);
       spotifySend(Command::Previous);
       break;
-    case Gesture::SwipeUp: setView((View)(((int)view + 1) % 3)); break;
-    case Gesture::SwipeDown: setView((View)(((int)view + 2) % 3)); break;
+    case Gesture::SwipeUp: setView(stepView(1)); break;
+    case Gesture::SwipeDown: setView(stepView(-1)); break;
     case Gesture::None: break;
   }
 }
 
-// Zeilenprotokoll fuer setup.py: "PING" und "CFG {json}"
+// Zeilenprotokoll fuer setup.py: "PING", "CFG {json}", "UNTIS {json}", "OTA passwort"
 static void handleSerial() {
   static String line;
   while (Serial.available()) {
@@ -551,10 +667,12 @@ static void handleSerial() {
       setView(view == View::Lyrics ? View::Cover : View::Lyrics);  // zum Testen ohne Touch
     } else if (line == "WEATHER") {
       setView(view == View::Weather ? View::Cover : View::Weather);
+    } else if (line == "TIMETABLE" && timetableConfigured()) {
+      setView(view == View::Timetable ? View::Cover : View::Timetable);
     } else if (line == "PING") {
       Serial.println("PONG spotify-display");
-    } else if (line.startsWith("CFG ")) {
-      bool ok = spotifySaveConfig(line.substring(4));
+    } else if (line.startsWith("CFG ") || line.startsWith("UNTIS ") || line.startsWith("OTA ")) {
+      bool ok = line[0] == 'O' ? otaSavePassword(line.substring(4)) : line[0] == 'C' ? spotifySaveConfig(line.substring(4)) : timetableSaveConfig(line.substring(6));
       Serial.println(ok ? "CFG OK" : "CFG FEHLER");
       if (ok) {
         delay(300);
@@ -563,6 +681,30 @@ static void handleSerial() {
     }
     line = "";
   }
+}
+
+// ---------- Update ueber WLAN ----------
+
+static int otaPercent = 0;
+
+static void paintOta(int top) {
+  drawCentered("Update", 140 - top, FONT_TITLE, FG);
+  canvas->fillRoundRect(PAD + MARGIN, 165 - top, TEXT_W, 5, 2, TRACK);
+  int filled = TEXT_W * otaPercent / 100;
+  if (filled > 4) canvas->fillRoundRect(PAD + MARGIN, 165 - top, filled, 5, 2, GREEN);
+  drawCentered(String(otaPercent) + " %", 195 - top, FONT_ARTIST, GREY);
+}
+
+static void showOta(int percent) {
+  if (percent < 0) {  // abgebrochen: zurueck zur vorigen Ansicht
+    if (view == View::Cover) showCover();
+    viewDirty = true;
+    showNotice("Update fehlgeschlagen", 4000);
+    return;
+  }
+  otaPercent = percent;
+  if (percent == 0) paintBands(0, SCREEN_H, paintOta);
+  else if (percent % 2 == 0) paintBands(112, 2 * BAND_H, paintOta);
 }
 
 // ---------- Ablauf ----------
@@ -599,11 +741,11 @@ static void render() {
     }
     return;
   }
-  if (view == View::Weather) {
+  if (view == View::Weather || view == View::Timetable) {
     if (viewDirty || now - lastFrame >= 10000) {
       lastFrame = now;
       viewDirty = false;
-      paintBands(0, SCREEN_H, paintWeather);
+      paintBands(0, SCREEN_H, view == View::Weather ? paintWeather : paintTimetable);
     }
     return;
   }
@@ -651,6 +793,7 @@ void setup() {
 void loop() {
   handleSerial();
   handleTouch();
+  otaPoll(showOta);
 
   if (spotifyGetState(state, stateVersion)) {
     applyState();
@@ -663,6 +806,7 @@ void loop() {
     viewDirty = true;
   }
   if (weatherGet(weather, weatherVersion) && view == View::Weather) viewDirty = true;
+  if (timetableGet(timetable, timetableVersion) && view == View::Timetable) viewDirty = true;
   if (spotifyCoverReleaseRequested()) {
     delete shownCover;
     shownCover = nullptr;

@@ -26,7 +26,7 @@ void weatherBegin() {
 
 // Uhrzeit aus der Serverantwort. Kein NTP: im ESP32-Core 3.3.12 loest hostByName()
 // noch offene SNTP-Namensabfragen ohne lwIP-Sperre aus, und das Board stuerzt ab.
-static void setClock(const String &date) {
+void clockSet(const String &date) {
   timeval tv = {};
   tv.tv_sec = parseHttpDate(date.c_str());
   if (tv.tv_sec) settimeofday(&tv, nullptr);
@@ -54,7 +54,7 @@ static String download(NetworkClientSecure &client, HTTPClient &http, const Stri
   static const char *headers[] = {"Date"};
   http.collectHeaders(headers, 1);
   int code = http.GET();
-  setClock(http.header("Date"));
+  clockSet(http.header("Date"));
   int size = http.getSize();
   String body;
   bool ok = code == (tailBytes ? 206 : 200) && size > 0 && size <= 24 * 1024;

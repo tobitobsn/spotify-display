@@ -5,7 +5,8 @@
 #include <vector>
 
 enum class Status { NeedSetup, WifiConnecting, Connecting, AuthFailed, Error, Idle, Active };
-enum class Command : uint8_t { Next, Previous, TogglePlay, ShowLyrics, HideLyrics, ShowWeather, HideWeather };
+enum class Command : uint8_t { Next, Previous, TogglePlay, ShowLyrics, HideLyrics, ShowWeather, HideWeather,
+                               ShowTimetable, HideTimetable };
 
 // JPEG-Ablage in kleinen Stuecken. MALLOC_CAP_32BIT nutzt zuerst das IRAM (ca. 45 KB),
 // das malloc() nie vergibt. Dort sind nur 32-Bit-Zugriffe erlaubt, sonst stuerzt der
