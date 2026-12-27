@@ -31,7 +31,7 @@
 #include "touch.h"
 #include "weather.h"
 
-static const int VIEW_W = px(240);              // Lyrics, Wetter usw.
+static const int VIEW_W = SPLIT_SCREEN ? SCREEN_W / 2 : SCREEN_W;  // Lyrics, Wetter usw.
 static const int VIEW_X = SCREEN_W - VIEW_W;    // 0, wenn der Bildschirm nicht geteilt ist
 static const int COVER_W = SPLIT_SCREEN ? VIEW_X : SCREEN_W;
 static const int COVER_SIZE = px(200);
@@ -1012,7 +1012,7 @@ static void handleSerial() {
     } else if (line == "FOOTBALL") {
       setView(view == View::Football ? HOME : View::Football);
     } else if (line == "PING") {
-      Serial.println("PONG spotify-display");
+      Serial.println(SPLIT_SCREEN ? "PONG spotify-display 7 Zoll" : "PONG spotify-display 3.2 Zoll");
     } else if (line.startsWith("CFG ") || line.startsWith("CAL ") || line.startsWith("UNTIS ") || line.startsWith("OTA ")) {
       bool ok = line.startsWith("OTA ")   ? otaSavePassword(line.substring(4))
                 : line.startsWith("CFG ") ? spotifySaveConfig(line.substring(4))

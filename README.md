@@ -127,6 +127,19 @@ Die Firmware muss bereits auf dem Board sein.
 Das Board kann nur 2,4-GHz-WLAN. WLAN-Passwort, Spotify-Token,
 WebUntis-Zugang und Kalenderadresse liegen unverschlüsselt im Flash des Boards.
 
+### Mehrere Displays
+
+Für jedes Display eine eigene Datei `.env.<name>` statt `.env` anlegen, zum Beispiel `.env.anna`,
+und darin mit `DISPLAY=3.2` oder `DISPLAY=7` das Gerät festlegen. Der Name kommt dann in
+jeden Aufruf:
+
+    python3 setup.py anna
+    python3 setup.py anna update
+
+Alle Dateien, die mit `.env` beginnen, bleiben lokal (siehe `.gitignore`). Finden sich mehrere
+Displays im selben WLAN, wählt `DISPLAY` das richtige; bei zwei gleichen Geräten zusätzlich
+die IP-Adresse angeben.
+
 ### Anderen Spotify-Nutzer verbinden
 
 1. Im Spotify-Dashboard in der App unter „User Management“ Name und

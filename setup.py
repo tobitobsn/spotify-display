@@ -10,6 +10,10 @@ mit "python3 setup.py kalender" der Google-Kalender (nur 7"-Display),
 mit "python3 setup.py ota" werden Updates über WLAN eingerichtet (per USB) und
 mit "python3 setup.py update" wird die Firmware gebaut und über WLAN aufgespielt
 ("python3 setup.py update 7" für das 7"-Display).
+
+Für mehrere Displays gibt es je eine Datei .env.<name>, zum Beispiel .env.anna. Der Name steht
+dann vorne: "python3 setup.py anna update". DISPLAY=7 oder DISPLAY=3.2 in der Datei legt das
+Gerät fest.
 """
 import base64
 import getpass
@@ -35,11 +39,23 @@ FQBN_7 = "esp32:esp32:esp32s3:PartitionScheme=min_spiffs,PSRAM=opi,UploadSpeed=4
 SCOPES = "user-read-playback-state user-modify-playback-state"
 
 
+def pick_env_file():
+    """Nimmt den Namen aus dem Aufruf (.env.<name>), sonst .env."""
+    root = Path(__file__).resolve().parent
+    names = sorted(p.name[5:] for p in root.glob(".env.*") if p.name not in (".env.alt", ".env.example"))
+    for argument in sys.argv[1:]:
+        if argument in names:
+            sys.argv.remove(argument)
+            return root / f".env.{argument}"
+    if names and not (root / ".env").exists():
+        sys.exit(f"Für wen? Bitte den Namen dazuschreiben: {', '.join(names)}")
+    return root / ".env"
+
+
 def read_env():
     env = {}
-    path = Path(__file__).with_name(".env")
-    if path.exists():
-        for line in path.read_text().splitlines():
+    if ENV_FILE.exists():
+        for line in ENV_FILE.read_text().splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 key, value = line.split("=", 1)
                 env[key.strip().upper()] = value.strip().strip("\"'")
@@ -72,12 +88,18 @@ class Board:
 
 
 def find_board():
+    wanted = read_env().get("DISPLAY")
     ports = [a for a in sys.argv[1:] if a not in COMMANDS] or sorted(glob.glob("/dev/cu.*usbserial*") + glob.glob("/dev/cu.usbmodem*"))
     for port in ports:
         try:
             board = Board(port)
             for _ in range(5):  # das Öffnen des Ports kann das Board neu starten
-                if "PONG spotify-display" in board.command("PING", ["PONG"], 1.5):
+                answer = board.command("PING", ["PONG spotify-display\r\n", "Zoll"], 1.5)
+                if "PONG spotify-display" in answer:
+                    size = re.search(r"PONG spotify-display ([\d.]+) Zoll", answer)
+                    if wanted and size and size[1] != wanted:
+                        print(f'{port}: {size[1]}"-Display, gesucht ist das mit {wanted}"')
+                        break
                     print(f"Board gefunden: {port}")
                     return board
             os.close(board.fd)
@@ -220,7 +242,7 @@ def send_untis(board, config):
 def setup_calendar(env):
     urls = env.get("CALENDAR_URL", "").replace(",", " ").split()
     if not urls:
-        sys.exit("In .env fehlt CALENDAR_URL=<Privatadresse im iCal-Format aus den Google-Kalender-Einstellungen>.")
+        sys.exit(f"In {ENV_FILE.name} fehlt CALENDAR_URL=<Privatadresse im iCal-Format aus den Google-Kalender-Einstellungen>.")
     if len(urls) > 5:
         sys.exit("Höchstens fünf Kalender sind möglich.")
     for number, url in enumerate(urls, 1):
@@ -241,20 +263,19 @@ def setup_ota(env):
     password = env.get("OTA_PASSWORD")
     if not password:
         password = secrets.token_urlsafe(24)
-        path = Path(__file__).with_name(".env")
-        old = path.read_text() if path.exists() else ""
-        path.write_text(old + ("\n" if old and not old.endswith("\n") else "") + f"OTA_PASSWORD={password}\n")
+        old = ENV_FILE.read_text() if ENV_FILE.exists() else ""
+        ENV_FILE.write_text(old + ("\n" if old and not old.endswith("\n") else "") + f"OTA_PASSWORD={password}\n")
     if "CFG OK" not in find_board().command("OTA " + password, ["CFG OK", "CFG FEHLER"], 8):
         sys.exit("Das Board hat das Passwort nicht angenommen. Ist die aktuelle Firmware drauf?")
-    print("Updates über WLAN sind eingerichtet, das Passwort steht in .env. Das Display startet neu.")
+    print(f"Updates über WLAN sind eingerichtet, das Passwort steht in {ENV_FILE.name}. Das Display startet neu.")
 
 
 def update(env):
     password = env.get("OTA_PASSWORD")
     if not password:
-        sys.exit("In .env fehlt OTA_PASSWORD. Zuerst per USB: python3 setup.py ota")
+        sys.exit(f"In {ENV_FILE.name} fehlt OTA_PASSWORD. Zuerst per USB: python3 setup.py ota")
     address = next((a for a in sys.argv[1:] if a not in COMMANDS), None)
-    large = "7" in sys.argv[1:]
+    large = "7" in sys.argv[1:] or env.get("DISPLAY") == "7"
     address = address or ("spotify-display-7.local" if large else "spotify-display.local")
     root = Path(__file__).resolve().parent
     tools = sorted(Path.home().glob("Library/Arduino15/packages/esp32/hardware/esp32/*/tools/espota.py")) or \
@@ -282,12 +303,12 @@ def main():
     if "untis" in sys.argv[1:]:
         config = untis_config(env)
         if not config:
-            sys.exit("In .env fehlen WEBUNTIS_URL, WEBUNTIS_USER und WEBUNTIS_PASSWORD.")
+            sys.exit(f"In {ENV_FILE.name} fehlen WEBUNTIS_URL, WEBUNTIS_USER und WEBUNTIS_PASSWORD.")
         send_untis(find_board(), config)
         return
     client_id = env.get("SPOTIFY_CLIENT_ID") or env.get("CLIENT_ID") or input("Spotify Client ID: ").strip()
     if not re.fullmatch(r"[0-9a-f]{32}", client_id):
-        sys.exit("Die Client ID muss aus 32 Zeichen (0-9, a-f) bestehen. Bitte .env prüfen.")
+        sys.exit("Die Client ID muss aus 32 Zeichen (0-9, a-f) bestehen. Bitte die .env-Datei prüfen.")
     board = find_board()
     ssid = env.get("WIFI_SSID") or input("WLAN-Name (2,4 GHz): ").strip()
     password = env.get("WIFI_PASSWORD")
@@ -300,7 +321,10 @@ def main():
     print("Gespeichert. Das Display startet neu und verbindet sich.")
 
 
+ENV_FILE = Path(__file__).with_name(".env")
+
 if __name__ == "__main__":
+    ENV_FILE = pick_env_file()
     try:
         main()
     except KeyboardInterrupt:

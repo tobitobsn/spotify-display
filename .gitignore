@@ -1,5 +1,5 @@
 backup/
 build/
-.env
+.env*
 spotify_display/crests.h
 spotify_display/crests7.h
