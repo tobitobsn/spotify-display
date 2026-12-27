@@ -6,8 +6,10 @@ werden abgefragt, sofern nicht als WIFI_SSID / WIFI_PASSWORD in .env hinterlegt.
 Zugangsdaten landen nur auf dem Board, nicht in einer Datei.
 
 Mit "python3 setup.py untis" wird nur der Stundenplan (WebUntis) eingerichtet,
+mit "python3 setup.py kalender" der Google-Kalender (nur 7"-Display),
 mit "python3 setup.py ota" werden Updates über WLAN eingerichtet (per USB) und
-mit "python3 setup.py update" wird die Firmware gebaut und über WLAN aufgespielt.
+mit "python3 setup.py update" wird die Firmware gebaut und über WLAN aufgespielt
+("python3 setup.py update 7" für das 7"-Display).
 """
 import base64
 import getpass
@@ -28,8 +30,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 REDIRECT = "http://127.0.0.1:8888/callback"
-COMMANDS = ("untis", "ota", "update")
-HOSTNAME = "spotify-display.local"
+COMMANDS = ("untis", "kalender", "ota", "update", "7")
+FQBN_7 = "esp32:esp32:esp32s3:PartitionScheme=min_spiffs,PSRAM=opi,UploadSpeed=460800"
 SCOPES = "user-read-playback-state user-modify-playback-state"
 
 
@@ -215,6 +217,26 @@ def send_untis(board, config):
     print(f"Stundenplan eingerichtet für {len(config['kids'])} Schüler. Das Display startet neu.")
 
 
+def setup_calendar(env):
+    urls = env.get("CALENDAR_URL", "").replace(",", " ").split()
+    if not urls:
+        sys.exit("In .env fehlt CALENDAR_URL=<Privatadresse im iCal-Format aus den Google-Kalender-Einstellungen>.")
+    if len(urls) > 5:
+        sys.exit("Höchstens fünf Kalender sind möglich.")
+    for number, url in enumerate(urls, 1):
+        if not re.fullmatch(r"https://calendar\.google\.com/calendar/ical/[\w.%@+~/-]+\.ics", url):
+            sys.exit(f"Kalender {number}: Das ist keine iCal-Adresse von Google (…/basic.ics).")
+        # Adresse über stdin, sie ist so geheim wie ein Passwort
+        out = subprocess.run(["curl", "-sS", "--max-time", "60", "-K", "-"], input=f'url = "{url}"',
+                             capture_output=True, text=True, errors="replace")
+        if "BEGIN:VCALENDAR" not in out.stdout[:200]:
+            sys.exit(f"Kalender {number}: Google liefert unter dieser Adresse keinen Kalender.")
+        print(f"Kalender {number}: {out.stdout.count('BEGIN:VEVENT')} Einträge, {len(out.stdout) // 1024} KB")
+    if "CFG OK" not in find_board().command("CAL " + json.dumps({"urls": urls}), ["CFG OK", "CFG FEHLER"], 8):
+        sys.exit("Das Board hat die Adresse nicht angenommen. Ist die aktuelle Firmware drauf?")
+    print("Kalender eingerichtet. Das Display startet neu.")
+
+
 def setup_ota(env):
     password = env.get("OTA_PASSWORD")
     if not password:
@@ -231,14 +253,16 @@ def update(env):
     password = env.get("OTA_PASSWORD")
     if not password:
         sys.exit("In .env fehlt OTA_PASSWORD. Zuerst per USB: python3 setup.py ota")
-    address = next((a for a in sys.argv[1:] if a not in COMMANDS), HOSTNAME)
+    address = next((a for a in sys.argv[1:] if a not in COMMANDS), None)
+    large = "7" in sys.argv[1:]
+    address = address or ("spotify-display-7.local" if large else "spotify-display.local")
     root = Path(__file__).resolve().parent
     tools = sorted(Path.home().glob("Library/Arduino15/packages/esp32/hardware/esp32/*/tools/espota.py")) or \
         sorted(Path.home().glob(".arduino15/packages/esp32/hardware/esp32/*/tools/espota.py"))
     if not tools:
         sys.exit("espota.py nicht gefunden. Ist der ESP32-Core für arduino-cli installiert?")
-    build = root / "build" / "ota"
-    subprocess.run(["arduino-cli", "compile", "--build-path", str(build), str(root / "spotify_display")], check=True)
+    build = root / "build" / ("ota7" if large else "ota")
+    subprocess.run(["arduino-cli", "compile", *(["-b", FQBN_7] if large else []), "--build-path", str(build), str(root / "spotify_display")], check=True)
     result = subprocess.run([sys.executable, str(tools[-1]), "-r", "-i", address, "-a", password,
                              "-f", str(build / "spotify_display.ino.bin")])
     if result.returncode:
@@ -253,6 +277,8 @@ def main():
         return setup_ota(env)
     if "update" in sys.argv[1:]:
         return update(env)
+    if "kalender" in sys.argv[1:]:
+        return setup_calendar(env)
     if "untis" in sys.argv[1:]:
         config = untis_config(env)
         if not config:

@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Erzeugt spotify_display/opensans.h aus tools/fonts/OpenSans.ttf (benötigt Pillow).
+"""Erzeugt spotify_display/opensans.h und opensans7.h aus tools/fonts/OpenSans.ttf (benötigt Pillow).
 
 Jedes Zeichen wird mit 4 Bit Graustufen abgelegt (16 Stufen Kantenglättung). Auf 0 und 15
 folgt jeweils die Anzahl der Wiederholungen (0 bis 15), das spart ein Drittel Platz.
+
+opensans7.h ist für das 7"-Display: 1,5-fache Größe, zusätzlich mit gzip gepackt. Das Board
+entpackt die Daten beim Start ins PSRAM.
 """
+import gzip
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent
-OUT = ROOT.parent / "spotify_display" / "opensans.h"
+OUT = ROOT.parent / "spotify_display"
 LATIN = [*range(0x20, 0x7F)]
 # Latein mit Akzenten, Griechisch, Kyrillisch, Vietnamesisch, typografische Zeichen
 FULL = LATIN + [*range(0xA0, 0x250), *range(0x370, 0x400), *range(0x400, 0x530),
@@ -43,11 +47,17 @@ def render(font, char):
     return w, h, left, top, bytes(a << 4 | b for a, b in zip(packed[::2], packed[1::2]))
 
 
-def main():
+def rows(data):
+    return [",".join(map(str, data[i:i + 32])) + "," for i in range(0, len(data), 32)]
+
+
+def generate(path, scale, packed):
     out = ["// Erzeugt von tools/make_fonts.py, nicht von Hand aendern.",
            "// Open Sans, Copyright The Open Sans Project Authors, SIL Open Font License 1.1",
            "#pragma once", '#include "text.h"', ""]
+    everything = bytearray()
     for name, size, weight, codes in FONTS:
+        size = int(size * scale)
         font = ImageFont.truetype(str(ROOT / "fonts" / "OpenSans.ttf"), size, layout_engine=ImageFont.Layout.BASIC)
         axes = {a["name"]: a for a in font.get_variation_axes()}
         font.set_variation_by_axes([weight if b"eight" in n else 100 for n in axes])
@@ -61,13 +71,30 @@ def main():
             advance = round(font.getlength(chr(code)) * 16)
             glyphs.append(f"{{{len(data)},{code},{advance},{w},{h},{x},{y}}}")
             data += pixels
-        out.append(f"static const uint8_t {name}_DATA[] = {{")
-        out += [",".join(map(str, data[i:i + 32])) + "," for i in range(0, len(data), 32)]
-        out += ["};", f"static const Glyph {name}_GLYPHS[] = {{"]
+        if not packed:
+            out += [f"static const uint8_t {name}_DATA[] = {{", *rows(data), "};"]
+        out.append(f"static const Glyph {name}_GLYPHS[] = {{")
         out += [",".join(glyphs[i:i + 8]) + "," for i in range(0, len(glyphs), 8)]
-        out += ["};", f"static const Font {name} = {{{name}_DATA, {name}_GLYPHS, {len(glyphs)}}};", ""]
+        out.append("};")
+        if packed:
+            out.append(f"static const uint32_t {name}_START = {len(everything)};")
+            out.append(f"static Font {name} = {{nullptr, {name}_GLYPHS, {len(glyphs)}}};")
+        else:
+            out.append(f"static const Font {name} = {{{name}_DATA, {name}_GLYPHS, {len(glyphs)}}};")
+        out.append("")
+        everything += data
         print(f"{name}: {len(glyphs)} Zeichen, {len(data)} Bytes")
-    OUT.write_text("\n".join(out))
+    if packed:
+        small = gzip.compress(bytes(everything), 9, mtime=0)
+        out += ["static const uint8_t FONTS_GZ[] = {", *rows(small), "};",
+                "// Vor dem ersten Text aufrufen.", "static bool loadFonts() {",
+                f"  uint8_t *data = unpackFonts(FONTS_GZ, sizeof FONTS_GZ, {len(everything)});",
+                "  if (!data) return false;"]
+        out += [f"  {name}.data = data + {name}_START;" for name, *_ in FONTS]
+        out += ["  return true;", "}", ""]
+        print(f"gepackt: {len(small)} Bytes")
+    path.write_text("\n".join(out))
 
 
-main()
+generate(OUT / "opensans.h", 1, packed=False)
+generate(OUT / "opensans7.h", 1.5, packed=True)

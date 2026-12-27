@@ -23,6 +23,9 @@ struct Bitmap565 {
   int width, height;
 };
 
+// Entpackt gzip in den Heap (mit PSRAM dort); nullptr bei Fehlern.
+uint8_t *unpackFonts(const uint8_t *gz, size_t len, size_t size);
+
 // Liest ein UTF-8-Zeichen und rueckt p weiter; 0 am Ende.
 uint32_t nextCodepoint(const char *&p);
 // Mischt zwei Farben, a = 0..15 (Deckkraft von fg).

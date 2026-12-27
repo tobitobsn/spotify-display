@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Lädt die Vereinswappen vom ÖFB und erzeugt spotify_display/crests.h (benötigt Pillow).
+"""Lädt die Vereinswappen vom ÖFB und erzeugt spotify_display/crests.h (benötigt Pillow),
+dazu crests7.h in 1,5-facher Größe für das 7"-Display.
 
-Die Wappen sind geschützt, deshalb steht crests.h in .gitignore. Ohne die Datei zeigt
+Die Wappen sind geschützt, deshalb stehen die Dateien in .gitignore. Ohne sie zeigt
 das Display die Vereine ohne Wappen. Reihenfolge und Kürzel wie in football.cpp.
 """
 import datetime
@@ -14,8 +15,7 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent / "spotify_display"
-SIZE = 30
-SMALL = 18  # Gegner
+SIZES = {"crests.h": (30, 18), "crests7.h": (45, 27)}  # eigenes Wappen, Gegner
 BACKGROUNDS = [(36, 36, 36), (18, 74, 40)]  # wie ROW und ROW_NOW
 
 
@@ -65,9 +65,7 @@ def cut_out(image, size):
 def main():
     source = (ROOT / "football.cpp").read_text()
     slugs = re.findall(r'"(\w+)"', re.search(r"SLUGS\[CLUB_COUNT\] = \{(.*?)\}", source)[1])
-    out = ["// Erzeugt von tools/make_crests.py, nicht weitergeben (geschuetzte Wappen).", "#pragma once",
-           "#include <stdint.h>", f"static const int CREST_SIZE = {SIZE};",
-           f"static const uint16_t CRESTS[{len(slugs)}][2][{SIZE * SIZE}] = {{"]
+    own_images = []
     opponents = {}  # Kennung des Wappens -> Adresse
     for slug in slugs:
         own = None
@@ -80,34 +78,45 @@ def main():
                     opponents[key[:8]] = logo
         if not own:
             raise SystemExit(f"Kein Wappen gefunden: {slug}")
-        image = cut_out(load(own), SIZE)
+        own_images.append(load(own))
+
+    def download(item):
+        try:
+            return item[0], load(item[1])
+        except (subprocess.CalledProcessError, OSError) as error:
+            print(f"Übersprungen: {item[1]} ({error})")
+            return None
+
+    with ThreadPoolExecutor(4) as pool:
+        images = [i for i in pool.map(download, sorted(opponents.items())) if i]
+    for name, (size, small) in SIZES.items():
+        write(ROOT / name, own_images, images, size, small)
+    print(f"{len(slugs)} Vereine, {len(images)} von {len(opponents)} Gegnern")
+
+
+def write(path, own_images, opponents, size, small):
+    out = ["// Erzeugt von tools/make_crests.py, nicht weitergeben (geschuetzte Wappen).", "#pragma once",
+           "#include <stdint.h>", f"static const int CREST_SIZE = {size};",
+           f"static const uint16_t CRESTS[{len(own_images)}][2][{size * size}] = {{"]
+    for own in own_images:
+        image = cut_out(own.copy(), size)
         out.append("{")
         for background in BACKGROUNDS:
             flat = Image.new("RGBA", image.size, background + (255,))
             flat.alpha_composite(image)
             out.append("{" + ",".join(map(str, rgb565(flat))) + "},")
         out.append("},")
-    out += ["};", f"static const int SMALL_CREST_SIZE = {SMALL};",
+    out += ["};", f"static const int SMALL_CREST_SIZE = {small};",
             "// id = Anfang der LogoId beim OEFB, alpha = 4 Bit Deckkraft pro Pixel",
-            f"struct SmallCrest {{ uint32_t id; uint16_t pixels[{SMALL * SMALL}]; uint8_t alpha[{SMALL * SMALL // 2}]; }};",
+            f"struct SmallCrest {{ uint32_t id; uint16_t pixels[{small * small}]; uint8_t alpha[{(small * small + 1) // 2}]; }};",
             "static const SmallCrest SMALL_CRESTS[] = {"]
-
-    def small(item):
-        try:
-            return item[0], cut_out(load(item[1]), SMALL)
-        except (subprocess.CalledProcessError, OSError) as error:
-            print(f"Übersprungen: {item[1]} ({error})")
-            return None
-
-    with ThreadPoolExecutor(4) as pool:
-        images = [i for i in pool.map(small, sorted(opponents.items())) if i]
-    for key, image in images:
-        alpha = [(a * 15 + 127) // 255 for a in image.getchannel("A").tobytes()]
+    for key, original in opponents:
+        image = cut_out(original.copy(), small)
+        alpha = [(a * 15 + 127) // 255 for a in image.getchannel("A").tobytes()] + [0] * (small % 2)
         packed = [a << 4 | b for a, b in zip(alpha[::2], alpha[1::2])]
         out.append(f"{{0x{key},{{{','.join(map(str, rgb565(image)))}}},{{{','.join(map(str, packed))}}}}},")
     out.append("};\n")
-    print(f"{len(slugs)} Vereine, {len(images)} von {len(opponents)} Gegnern")
-    (ROOT / "crests.h").write_text("\n".join(out))
+    path.write_text("\n".join(out))
 
 
 main()

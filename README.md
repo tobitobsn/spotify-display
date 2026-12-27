@@ -1,7 +1,10 @@
 # Spotify-Display
 
-Zeigt den laufenden Spotify-Titel mit Cover und Fortschritt, die Lyrics dazu sowie Wetter
-und Pegelstände. Gesteuert wird per Touch. Läuft auf einem ESP32-Board mit 3,2"-Touchdisplay (240×320, ST7789, resistiver Touch XPT2046; Typ ESP32-2432S032R).
+Zeigt den laufenden Spotify-Titel mit Cover und Fortschritt, die Lyrics dazu sowie Wetter,
+Pegelstände, Fußball und Stundenplan oder Google-Kalender. Gesteuert wird per Touch. Läuft auf zwei Boards:
+
+- **3,2"**: ESP32-2432S032R (ESP32, 240×320, ST7789, resistiver Touch XPT2046)
+- **7"**: Elecrow CrowPanel 7.0 HMI (ESP32-S3-WROOM-1-N4R8, 800×480, kapazitiver Touch GT911).
 
 ## Bedienung
 
@@ -13,7 +16,11 @@ und Pegelstände. Gesteuert wird per Touch. Läuft auf einem ESP32-Board mit 3,2
 | runter wischen | vorherige Ansicht |
 | tippen | Pause / Wiedergabe |
 
-Der Touchscreen ist resistiv, er reagiert auf Druck (Fingernagel oder Stift gehen am besten).
+Der Touchscreen des 3,2"-Boards ist resistiv, er reagiert auf Druck (Fingernagel oder Stift gehen am besten).
+
+Das 7"-Display ist geteilt: Links steht immer Spotify mit Cover, Titel und Fortschritt, dort
+gelten die Gesten aus der Tabelle. Rechts stehen Lyrics, Wetter, Google-Kalender (statt Stundenplan) oder Fußball;
+dort wechselt Wischen in jede Richtung die Ansicht. Der Kalender belegt den ganzen Bildschirm.
 
 Die Lyrics kommen von [LRCLIB](https://lrclib.net), einer freien Lyrics-Datenbank. Bei
 offener Lyrics-Ansicht schickt das Display dorthin Titel, Interpret, Album und Länge des
@@ -30,7 +37,7 @@ Quellen: Lawinenwarndienst OÖ über `lawinen.at`, Hydrographischer Dienst OÖ �
 `hydro.ooe.gv.at` (ungeprüfte Rohdaten). Die Station steht in `spotify_display/config.h`,
 Pegel und Alarmgrenzen in `spotify_display/weather.cpp`.
 
-### Stundenplan (WebUntis)
+### Stundenplan (WebUntis, nur 3,2"-Display)
 
 Zeigt den heutigen Schultag, nach der letzten Stunde den nächsten (bis 17 Tage voraus).
 Die laufende Stunde ist grün markiert, Entfall rot, Änderungen und Raumwechsel orange.
@@ -47,6 +54,22 @@ In `.env` eintragen und `python3 setup.py untis` starten:
 
 Es geht nur ein Konto mit eigenem WebUntis-Passwort, keine Anmeldung über Microsoft,
 Google oder die Schule (SSO).
+
+### Google-Kalender (nur 7"-Display)
+
+Zeigt auf dem ganzen Bildschirm links die Termine von heute, rechts die von morgen, auch
+Serientermine. Vergangene Termine verschwinden, laufende sind grün hinterlegt. Geladen wird nur bei offener Ansicht, alle 15 Minuten. Ohne Einrichtung
+fehlt die Ansicht.
+
+In Google Kalender am Computer: Einstellungen → Kalender auswählen → „Kalender integrieren“ →
+„Privatadresse im iCal-Format“ kopieren. In `.env` eintragen und `python3 setup.py kalender`
+starten:
+
+    CALENDAR_URL=https://calendar.google.com/calendar/ical/.../basic.ics
+
+Bis zu fünf Kalender sind möglich, die Adressen mit Leerzeichen trennen; jeder bekommt eine
+eigene Farbe. Wer die Adresse kennt, kann den Kalender lesen. Sie liegt wie die anderen
+Zugangsdaten unverschlüsselt im Flash. Google übernimmt Änderungen dort manchmal verzögert.
 
 ### Fußball
 
@@ -72,14 +95,19 @@ Board per USB anschließen, mit `arduino-cli board list` den Port suchen und ein
 
     arduino-cli compile -u -p <PORT> spotify_display
 
+Für das 7"-Display:
+
+    arduino-cli compile -u -p <PORT> -b esp32:esp32:esp32s3:PartitionScheme=min_spiffs,PSRAM=opi,UploadSpeed=460800 spotify_display
+
 ### Updates über WLAN
 
 Einmal per USB einrichten, danach reicht das WLAN:
 
     python3 setup.py ota       # per USB: erzeugt ein Passwort (.env) und speichert es auf dem Board
     python3 setup.py update    # baut die Firmware und spielt sie über WLAN auf
+    python3 setup.py update 7  # dasselbe für das 7"-Display
 
-Wird das Display nicht gefunden: `python3 setup.py update <IP>`. Ohne `setup.py ota` bleiben
+Wird das Display nicht gefunden: `python3 setup.py update <IP>` (7": `update 7 <IP>`). Ohne `setup.py ota` bleiben
 Updates über WLAN ausgeschaltet. Die Firmware darf höchstens 1,97 MB groß sein.
 
 Pins, Helligkeit, Ausrichtung und Touch-Empfindlichkeit stehen in `spotify_display/config.h`.
@@ -96,8 +124,8 @@ Die Firmware muss bereits auf dem Board sein.
    öffnet den Spotify-Login und überträgt alles auf das Board.
    Wird das Board nicht gefunden: `python3 setup.py <PORT>`.
 
-Das Board kann nur 2,4-GHz-WLAN. WLAN-Passwort, Spotify-Token und
-WebUntis-Zugang liegen unverschlüsselt im Flash des Boards.
+Das Board kann nur 2,4-GHz-WLAN. WLAN-Passwort, Spotify-Token,
+WebUntis-Zugang und Kalenderadresse liegen unverschlüsselt im Flash des Boards.
 
 ### Anderen Spotify-Nutzer verbinden
 
@@ -116,5 +144,5 @@ stehen in `tools/make_fonts.py`; nach Änderungen das Skript ausführen (benöti
 ## Lizenz
 
 Der Code steht unter der [MIT-Lizenz](LICENSE). Ausgenommen ist die Schrift Open Sans
-(`tools/fonts/OpenSans.ttf` und die daraus erzeugte `spotify_display/opensans.h`): Für sie
+(`tools/fonts/OpenSans.ttf` und die daraus erzeugten `spotify_display/opensans.h` und `opensans7.h`): Für sie
 gilt die [SIL Open Font License](tools/fonts/OFL.txt).

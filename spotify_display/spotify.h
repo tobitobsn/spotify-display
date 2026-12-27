@@ -3,18 +3,26 @@
 #include <esp_heap_caps.h>
 #include <memory>
 #include <vector>
+#include "config.h"
 
 enum class Status { NeedSetup, WifiConnecting, Connecting, AuthFailed, Error, Idle, Active };
 enum class Command : uint8_t { Next, Previous, TogglePlay, ShowLyrics, HideLyrics, ShowWeather, HideWeather,
-                               ShowTimetable, HideTimetable, ShowFootball, HideFootball };
+                               ShowTimetable, HideTimetable, ShowFootball, HideFootball,
+                               ShowCalendar, HideCalendar };
 
-// JPEG-Ablage in kleinen Stuecken. MALLOC_CAP_32BIT nutzt zuerst das IRAM (ca. 45 KB),
+// JPEG-Ablage in kleinen Stuecken, mit PSRAM dort. Sonst: MALLOC_CAP_32BIT nutzt zuerst das IRAM (ca. 45 KB),
 // das malloc() nie vergibt. Dort sind nur 32-Bit-Zugriffe erlaubt, sonst stuerzt der
 // ESP32 ab; deshalb nur ueber append() und read() zugreifen.
 class CoverData {
  public:
   static const size_t CHUNK = 4096;
+#if SPLIT_SCREEN  // Cover mit 640 statt 300 Pixeln
+  static const size_t MAX_CHUNKS = 96;
+  static const uint32_t CAPS = MALLOC_CAP_SPIRAM;
+#else
   static const size_t MAX_CHUNKS = 24;
+  static const uint32_t CAPS = MALLOC_CAP_32BIT;
+#endif
   size_t len = 0;
 
   CoverData() = default;
@@ -30,7 +38,7 @@ class CoverData {
     size_t index = len / CHUNK;
     if (index >= MAX_CHUNKS) return false;
     if (!chunks[index]) {
-      chunks[index] = (uint32_t *)heap_caps_malloc(CHUNK, MALLOC_CAP_32BIT);
+      chunks[index] = (uint32_t *)heap_caps_malloc(CHUNK, CAPS);
       if (!chunks[index]) return false;
     }
     volatile uint32_t *dst = chunks[index] + len % CHUNK / 4;

@@ -1,5 +1,6 @@
 #include "spotify.h"
 #include "config.h"
+#include "calendar.h"
 #include "football.h"
 #include "ota.h"
 #include "timetable.h"
@@ -35,7 +36,7 @@ static String coverUrl;
 static String curKey, curTitle, curArtist, curAlbum;
 static uint32_t curDurationMs = 0;
 static bool lyricsWanted = false;
-static bool weatherWanted = false, timetableWanted = false, footballWanted = false;
+static bool weatherWanted = false, timetableWanted = false, footballWanted = false, calendarWanted = false;
 static String lyricsKey;
 static Lyrics::Kind lyricsKind = Lyrics::Loading;
 static std::shared_ptr<const Lyrics> sharedLyrics;  // unter mutex
@@ -323,12 +324,12 @@ static void loadCover(const String &url) {
   http.end();
 }
 
-// Bevorzugt das 300er-Bild: klein, aber groesser als die Anzeige.
+// Bevorzugt das kleinste Bild, das sicher groesser als die Anzeige ist.
 static String pickCover(JsonArrayConst images) {
   String best;
   int bestDiff = INT_MAX;
   for (JsonObjectConst img : images) {
-    int diff = abs((img["width"] | 640) - 300);
+    int diff = abs((img["width"] | 640) - (SPLIT_SCREEN ? 640 : 300));
     if (diff < bestDiff) {
       bestDiff = diff;
       best = img["url"] | "";
@@ -558,17 +559,19 @@ static void updateLyrics() {
   publishLyrics(lyrics);
 }
 
-// Wetter, Stundenplan und Fussball: nur laden, solange die Ansicht offen ist
+// Wetter, Stundenplan, Fussball und Kalender: nur laden, solange die Ansicht offen ist
 static void updateExtras() {
   bool loadWeather = weatherWanted && weatherDue();
   bool loadTimetable = timetableWanted && timetableDue();
   bool loadFootball = footballWanted && footballDue();
-  if (!loadWeather && !loadTimetable && !loadFootball) return;
+  bool loadCalendar = calendarWanted && calendarDue();
+  if (!loadWeather && !loadTimetable && !loadFootball && !loadCalendar) return;
   api.end();
   apiClient.stop();  // RAM fuer die zweite TLS-Verbindung freimachen
   if (loadWeather) weatherFetch();
   if (loadTimetable) timetableFetch();
   if (loadFootball) footballFetch();
+  if (loadCalendar) calendarFetch();
 }
 
 static void run(Command c) {
@@ -666,7 +669,8 @@ static void networkTask(void *) {
       if (c >= Command::ShowWeather) {
         if (c == Command::ShowWeather || c == Command::HideWeather) weatherWanted = c == Command::ShowWeather;
         else if (c == Command::ShowTimetable || c == Command::HideTimetable) timetableWanted = c == Command::ShowTimetable;
-        else footballWanted = c == Command::ShowFootball;
+        else if (c == Command::ShowFootball || c == Command::HideFootball) footballWanted = c == Command::ShowFootball;
+        else calendarWanted = c == Command::ShowCalendar;
         // Beim Durchwischen nicht laden, wenn schon das naechste Kommando wartet
         if (!spotifyCommandWaiting()) updateExtras();
         continue;
@@ -721,7 +725,8 @@ static void networkTask(void *) {
       quickPolls--;
       interval = min<uint32_t>(interval, 1000);
     }
-    if (footballWanted && footballDue()) interval = 300;  // dort wird Seite fuer Seite geladen
+    // dort wird Seite fuer Seite geladen
+    if ((footballWanted && footballDue()) || (calendarWanted && calendarDue())) interval = 300;
     nextPoll = millis() + interval;
   }
 }
@@ -731,6 +736,7 @@ void spotifyBegin() {
   weatherBegin();
   timetableBegin();
   footballBegin();
+  calendarBegin();
   commands = xQueueCreate(8, sizeof(Command));
   loadConfig();
   if (!ssid.length() || !clientId.length() || !refreshToken.length()) {

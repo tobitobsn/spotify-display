@@ -1,4 +1,20 @@
 #include "text.h"
+#include "weather_parse.h"  // gunzip
+#include <stdlib.h>
+#include <string.h>
+
+uint8_t *unpackFonts(const uint8_t *gz, size_t len, size_t size) {
+  uint8_t *data = (uint8_t *)malloc(size);
+  if (!data) return nullptr;
+  size_t used = 0;
+  bool ok = gunzip(gz, len, [&](const uint8_t *p, size_t n) {
+    if (used + n <= size) memcpy(data + used, p, n);
+    used += n;
+  });
+  if (ok && used == size) return data;
+  free(data);
+  return nullptr;
+}
 
 uint32_t nextCodepoint(const char *&p) {
   uint8_t first = *p;

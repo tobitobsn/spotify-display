@@ -1,4 +1,5 @@
 #include "ota.h"
+#include "config.h"
 #include <ArduinoOTA.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -34,7 +35,7 @@ void otaPoll(void (*progress)(int percent)) {
     if (WiFi.status() != WL_CONNECTED) return;
     started = true;
     report = progress;
-    ArduinoOTA.setHostname("spotify-display");
+    ArduinoOTA.setHostname(HOSTNAME);
     ArduinoOTA.setPassword(password.c_str());
     ArduinoOTA.onStart([] {
       running = true;  // der Netzwerk-Task pausiert, das spart RAM und Bandbreite
