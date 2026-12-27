@@ -72,3 +72,9 @@ Das neue Konto ersetzt das bisherige. Zum Steuern braucht es Spotify Premium.
 
 Open Sans (SIL Open Font License, siehe `tools/fonts/OFL.txt`). Größen und Schnitte
 stehen in `tools/make_fonts.py`; nach Änderungen das Skript ausführen (benötigt Pillow).
+
+## Lizenz
+
+Der Code steht unter der [MIT-Lizenz](LICENSE). Ausgenommen ist die Schrift Open Sans
+(`tools/fonts/OpenSans.ttf` und die daraus erzeugte `spotify_display/opensans.h`): Für sie
+gilt die [SIL Open Font License](tools/fonts/OFL.txt).
