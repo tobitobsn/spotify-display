@@ -44,3 +44,9 @@
 // Stundenplan (Zugangsdaten kommen ueber setup.py)
 #define UNTIS_REFRESH_MS (15 * 60 * 1000)
 #define UNTIS_RETRY_MS   (2 * 60 * 1000)
+
+// Fussball (Vereine stehen in football.cpp)
+#define FOOTBALL_REFRESH_MS (30 * 60 * 1000)
+#define FOOTBALL_LIVE_MS    (60 * 1000)     // waehrend eines Spiels
+#define FOOTBALL_TABLE_MS   (2 * 60 * 60 * 1000)
+#define FOOTBALL_RETRY_MS   (2 * 60 * 1000)

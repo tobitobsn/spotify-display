@@ -8,6 +8,11 @@
 #include <memory>
 #include <vector>
 #include "config.h"
+#include "football.h"
+#if __has_include("crests.h")
+#include "crests.h"  // aus tools/make_crests.py, nicht im Repository
+#define HAS_CRESTS
+#endif
 #include "opensans.h"
 #include "ota.h"
 #include "spotify.h"
@@ -56,7 +61,7 @@ static uint32_t noticeAt = 0, noticeMs = 0, serverNoticeAt = 0;
 
 static CoverData *shownCover = nullptr;  // fuer die Rueckkehr aus den Lyrics
 
-enum class View { Cover, Lyrics, Weather, Timetable };
+enum class View { Cover, Lyrics, Weather, Timetable, Football };
 static View view = View::Cover;
 static bool viewDirty = true;
 static std::shared_ptr<const Lyrics> lyrics;
@@ -73,6 +78,8 @@ static WeatherData weather;
 static uint32_t weatherVersion = 0;
 static std::shared_ptr<const Timetable> timetable;
 static uint32_t timetableVersion = 0;
+static std::shared_ptr<const Football> football;
+static uint32_t footballVersion = 0;
 
 // ---------- Text ----------
 
@@ -605,12 +612,151 @@ static void paintTimetable(int top) {
     for (size_t k = 0; k < t.kids.size(); k++) printText(FONT_TIME, t.names[k], left + k * columnW, 67 - top, GREEN);
 }
 
+// ---------- Fussball ----------
+
+// Kuerzt mit Auslassungspunkten auf die Breite.
+static String fitText(const Font &font, String s, int width) {
+  if (textWidth(font, s.c_str()) <= width) return s;
+  while (s.length() && textWidth(font, (s + "\u2026").c_str()) > width) {
+    int n = s.length() - 1;
+    while (n > 0 && (s[n] & 0xC0) == 0x80) n--;  // ganze UTF-8-Zeichen entfernen
+    s = s.substring(0, n);
+  }
+  s.trim();
+  return s + "\u2026";
+}
+
+static String matchDay(uint32_t t, uint32_t now) {
+  static const char *days[] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
+  time_t then = t, today = now, tomorrow = now + 86400;
+  struct tm a, b, c;
+  localtime_r(&then, &a);
+  localtime_r(&today, &b);
+  localtime_r(&tomorrow, &c);
+  char s[24];
+  if (a.tm_yday == b.tm_yday && a.tm_year == b.tm_year) snprintf(s, sizeof s, "Heute");
+  else if (a.tm_yday == c.tm_yday && a.tm_year == c.tm_year) snprintf(s, sizeof s, "Morgen");
+  else snprintf(s, sizeof s, "%s %d.%d.", days[a.tm_wday], a.tm_mday, a.tm_mon + 1);
+  return s;
+}
+
+static String score(const Match &m) {
+  return m.own < 0 || m.other < 0 ? String("\u2013:\u2013") : String(m.own) + ":" + String(m.other);
+}
+
+// "gegen <Wappen> Gegner", gekuerzt auf width
+static void paintVersus(const Match &m, int x, int y, int width, uint16_t color, uint16_t row) {
+  const char *word = m.home ? "gegen " : "bei ";
+  printText(FONT_TIME, word, x, y, color, row);
+  int used = textWidth(FONT_TIME, word);
+#ifdef HAS_CRESTS
+  for (const SmallCrest &c : SMALL_CRESTS) {
+    if (!m.crest || c.id != m.crest) continue;
+    uint16_t *fb = canvas->getFramebuffer();
+    for (int i = 0; i < SMALL_CREST_SIZE * SMALL_CREST_SIZE; i++) {
+      int py = y - 14 + i / SMALL_CREST_SIZE, a = i & 1 ? c.alpha[i / 2] & 15 : c.alpha[i / 2] >> 4;
+      if (a && py >= 0 && py < BAND_H)
+        fb[py * (PAD + SCREEN_W) + x + used + i % SMALL_CREST_SIZE] = mixColor(c.pixels[i], row, a);
+    }
+    used += SMALL_CREST_SIZE + 5;
+    break;
+  }
+#endif
+  printText(FONT_TIME, fitText(FONT_TIME, m.opponent.c_str(), width - used), x + used, y, color, row);
+}
+
+// "6. " mit Pfeil und Anzahl der Plaetze, rechtsbuendig
+static void paintStanding(const Standing &s, int right, int y, uint16_t row) {
+  if (!s.rank) return;
+  uint16_t color = s.trend > 0 ? GREEN : s.trend < 0 ? RED : GREY;
+  String places = s.trend ? String(abs(s.trend)) : String("");
+  int x = right - textWidth(FONT_TIME, places.c_str());
+  printText(FONT_TIME, places, x, y, color, row);
+  x -= 14;
+  if (s.trend > 0) canvas->fillTriangle(x, y - 1, x + 10, y - 1, x + 5, y - 10, color);
+  else if (s.trend < 0) canvas->fillTriangle(x, y - 10, x + 10, y - 10, x + 5, y - 1, color);
+  else canvas->fillRect(x + 3, y - 6, 10, 2, color);
+  String rank = String(s.rank) + ".";
+  printText(FONT_LYRIC, rank, x - 5 - textWidth(FONT_LYRIC, rank.c_str()), y, FG, row);
+}
+
+// Gibt die Breite zurueck, um die der Name nach rechts rueckt.
+static int paintCrest(int index, bool running, int x, int y) {
+#ifdef HAS_CRESTS
+  const uint16_t *pixels = CRESTS[index][running];
+  uint16_t *fb = canvas->getFramebuffer();
+  for (int row = max(0, -y); row < CREST_SIZE && y + row < BAND_H; row++)
+    memcpy(fb + (y + row) * (PAD + SCREEN_W) + x, pixels + row * CREST_SIZE, CREST_SIZE * 2);
+  return CREST_SIZE + 6;
+#else
+  return 0;
+#endif
+}
+
+static void paintClub(int index, const Football::Club &club, int y) {
+  const int x = PAD + MARGIN, right = PAD + SCREEN_W - MARGIN;
+  const uint32_t now = time(nullptr);
+  const Match &next = club.matches.next, &last = club.matches.last;
+  const bool running = isRunning(next, now);
+  canvas->fillRoundRect(PAD + 6, y, SCREEN_W - 12, 101, 5, running ? ROW_NOW : ROW);
+  const uint16_t row = running ? ROW_NOW : ROW;
+  int shift = paintCrest(index, running, x, y + 3);
+  printText(FONT_LYRIC, CLUB_NAMES[index], x + shift, y + 24, FG, row);
+  if (!club.fetchedAt) {
+    printText(FONT_TIME, club.tried ? "Nicht erreichbar" : "Lade \u2026", x, y + 50, GREY, row);
+    return;
+  }
+  auto rightText = [&](const Font &font, const String &s, int ty, uint16_t color) {
+    printText(font, s, right - textWidth(font, s.c_str()), ty, color, row);
+  };
+
+  if (running) {
+    rightText(FONT_TITLE, score(next), y + 26, FG);
+    printText(FONT_TIME, "LIVE", x, y + 47, GREEN, row);
+    paintStanding(club.standing, x + 100, y + 47, row);
+    rightText(FONT_TIME, "Stand " + clockTime(club.fetchedAt), y + 47, GREY);
+  } else if (next.time) {
+    paintStanding(club.standing, right, y + 24, row);
+    struct tm t;
+    time_t start = next.time;
+    localtime_r(&start, &t);
+    char s[8];
+    strftime(s, sizeof s, "%H:%M", &t);
+    String day = matchDay(next.time, now), when = day + " " + s;
+    printText(FONT_TIME, when, x, y + 47, day == "Heute" ? GREEN : FG, row);
+    int room = right - x - textWidth(FONT_TIME, when.c_str()) - 8;
+    rightText(FONT_TIME, fitText(FONT_TIME, next.competition.c_str(), room), y + 47, GREY);
+  } else {
+    paintStanding(club.standing, right, y + 24, row);
+    printText(FONT_TIME, "Kein Termin bekannt", x, y + 47, GREY, row);
+  }
+  if (next.time) paintVersus(next, x, y + 67, right - x, FG, row);
+
+  if (last.time) {  // letztes Ergebnis aus Sicht des Vereins
+    uint16_t color = last.own > last.other ? GREEN : last.own < last.other ? RED : GREY;
+    String result = score(last);
+    int w = textWidth(FONT_TIME, result.c_str()) + 6;
+    canvas->drawFastHLine(x, y + 74, right - x, TRACK);
+    printText(FONT_TIME, result, x, y + 92, color, row);
+    String day = matchDay(last.time, now);
+    int dayW = textWidth(FONT_TIME, day.c_str());
+    rightText(FONT_TIME, day, y + 92, GREY);
+    paintVersus(last, x + w, y + 92, right - x - w - dayW - 8, GREY, row);
+  }
+}
+
+static void paintFootball(int top) {
+  for (int i = 0; i < CLUB_COUNT; i++) paintClub(i, football->clubs[i], 5 + i * 105 - top);
+}
+
 // ---------- Ansichten ----------
 
 // Ohne WebUntis-Zugang gibt es keinen Stundenplan.
 static View stepView(int step) {
-  int count = timetableConfigured() ? 4 : 3;
-  return (View)(((int)view + step + count) % count);
+  int next = (int)view;
+  do next = (next + step + 5) % 5;
+  while ((View)next == View::Timetable && !timetableConfigured());
+  return (View)next;
 }
 
 static void setView(View next) {
@@ -618,6 +764,7 @@ static void setView(View next) {
   if (view == View::Lyrics) spotifySend(Command::HideLyrics);
   if (view == View::Weather) spotifySend(Command::HideWeather);
   if (view == View::Timetable) spotifySend(Command::HideTimetable);
+  if (view == View::Football) spotifySend(Command::HideFootball);
   view = next;
   viewDirty = true;
   if (view == View::Lyrics) {
@@ -628,6 +775,8 @@ static void setView(View next) {
     spotifySend(Command::ShowWeather);
   } else if (view == View::Timetable) {
     spotifySend(Command::ShowTimetable);
+  } else if (view == View::Football) {
+    spotifySend(Command::ShowFootball);
   } else {
     showCover();
     paintBands(COVER_H, INFO_H, paintInfo);
@@ -669,6 +818,8 @@ static void handleSerial() {
       setView(view == View::Weather ? View::Cover : View::Weather);
     } else if (line == "TIMETABLE" && timetableConfigured()) {
       setView(view == View::Timetable ? View::Cover : View::Timetable);
+    } else if (line == "FOOTBALL") {
+      setView(view == View::Football ? View::Cover : View::Football);
     } else if (line == "PING") {
       Serial.println("PONG spotify-display");
     } else if (line.startsWith("CFG ") || line.startsWith("UNTIS ") || line.startsWith("OTA ")) {
@@ -716,7 +867,7 @@ static void applyState() {
     case Status::WifiConnecting: a = "WLAN"; b = "verbinde ..."; break;
     case Status::Connecting: a = "Spotify"; b = "verbinde ..."; break;
     case Status::AuthFailed: a = "Login abgelaufen"; b = "setup.py starten"; break;
-    case Status::Error: a = "Keine Verbindung"; b = "neuer Versuch ..."; break;
+    case Status::Error: a = "Keine Verbindung"; b = state.error; break;
     case Status::Idle: a = "Spotify"; b = "Gerade l\u00e4uft nichts"; break;
     case Status::Active: a = state.title; b = state.artist; break;
   }
@@ -741,11 +892,13 @@ static void render() {
     }
     return;
   }
-  if (view == View::Weather || view == View::Timetable) {
+  if (view == View::Weather || view == View::Timetable || view == View::Football) {
     if (viewDirty || now - lastFrame >= 10000) {
       lastFrame = now;
       viewDirty = false;
-      paintBands(0, SCREEN_H, view == View::Weather ? paintWeather : paintTimetable);
+      paintBands(0, SCREEN_H, view == View::Weather     ? paintWeather
+                                : view == View::Timetable ? paintTimetable
+                                                          : paintFootball);
     }
     return;
   }
@@ -807,6 +960,7 @@ void loop() {
   }
   if (weatherGet(weather, weatherVersion) && view == View::Weather) viewDirty = true;
   if (timetableGet(timetable, timetableVersion) && view == View::Timetable) viewDirty = true;
+  if (footballGet(football, footballVersion) && view == View::Football) viewDirty = true;
   if (spotifyCoverReleaseRequested()) {
     delete shownCover;
     shownCover = nullptr;

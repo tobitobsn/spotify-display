@@ -1,5 +1,6 @@
 #include "spotify.h"
 #include "config.h"
+#include "football.h"
 #include "ota.h"
 #include "timetable.h"
 #include "weather.h"
@@ -34,7 +35,7 @@ static String coverUrl;
 static String curKey, curTitle, curArtist, curAlbum;
 static uint32_t curDurationMs = 0;
 static bool lyricsWanted = false;
-static bool weatherWanted = false, timetableWanted = false;
+static bool weatherWanted = false, timetableWanted = false, footballWanted = false;
 static String lyricsKey;
 static Lyrics::Kind lyricsKind = Lyrics::Loading;
 static std::shared_ptr<const Lyrics> sharedLyrics;  // unter mutex
@@ -52,6 +53,20 @@ static void setStatus(Status s) {
   Lock l;
   if (shared.status == s) return;
   shared.status = s;
+  sharedVersion++;
+}
+
+// Zeigt den Fehler samt Codes an, z.B. "Token -1, TLS -9984, 47 KB".
+static void setError(const char *step, int code, NetworkClientSecure *client) {
+  String text = String(step) + " " + code;
+  char detail[4];
+  int tls = client && code < 0 ? client->lastError(detail, sizeof detail) : 0;
+  if (tls) text += String(", TLS ") + tls;
+  text += String(", ") + ESP.getFreeHeap() / 1024 + " KB";
+  Serial.println("Verbindungsfehler: " + text);
+  Lock l;
+  shared.status = Status::Error;
+  shared.error = text;
   sharedVersion++;
 }
 
@@ -89,6 +104,8 @@ bool spotifyTakeCover(CoverData *&cover) {
 void spotifySend(Command c) {
   if (commands) xQueueSend(commands, &c, 0);
 }
+
+bool spotifyCommandWaiting() { return uxQueueMessagesWaiting(commands) > 0; }
 
 bool spotifyGetLyrics(std::shared_ptr<const Lyrics> &out, uint32_t &version) {
   Lock l;
@@ -167,7 +184,8 @@ static bool refreshAccessToken() {
   if (code != 200 || err) {
     Serial.printf("Token-Fehler: HTTP %d %s\n", code, doc["error"] | "");
     // 400/401 = Login ungueltig oder widerrufen; alles andere ist voruebergehend.
-    setStatus(code == 400 || code == 401 ? Status::AuthFailed : Status::Error);
+    if (code == 400 || code == 401) setStatus(Status::AuthFailed);
+    else setError("Token", code, &client);
     return false;
   }
   accessToken = doc["access_token"].as<String>();
@@ -337,7 +355,7 @@ static void poll() {
   if (code != 200) {
     if (code == 0) return;  // Status wurde schon beim Token gesetzt
     Serial.printf("Abfrage-Fehler: HTTP %d\n", code);
-    if (code != 429) setStatus(Status::Error);
+    if (code != 429) setError("Spotify", code, &apiClient);
     return;
   }
 
@@ -357,7 +375,7 @@ static void poll() {
 
   JsonDocument doc;
   if (deserializeJson(doc, body, DeserializationOption::Filter(filter))) {
-    setStatus(Status::Error);
+    setError("Antwort", body.length(), nullptr);
     return;
   }
   body = String();
@@ -540,15 +558,17 @@ static void updateLyrics() {
   publishLyrics(lyrics);
 }
 
-// Wetter und Stundenplan: nur laden, solange die Ansicht offen ist
+// Wetter, Stundenplan und Fussball: nur laden, solange die Ansicht offen ist
 static void updateExtras() {
   bool loadWeather = weatherWanted && weatherDue();
   bool loadTimetable = timetableWanted && timetableDue();
-  if (!loadWeather && !loadTimetable) return;
+  bool loadFootball = footballWanted && footballDue();
+  if (!loadWeather && !loadTimetable && !loadFootball) return;
   api.end();
   apiClient.stop();  // RAM fuer die zweite TLS-Verbindung freimachen
   if (loadWeather) weatherFetch();
   if (loadTimetable) timetableFetch();
+  if (loadFootball) footballFetch();
 }
 
 static void run(Command c) {
@@ -596,6 +616,8 @@ static void networkTask(void *) {
   uint32_t lastBegin = millis();
   int quickPolls = 0;  // nach einem Sprung kurz haeufiger abfragen
   bool online = false;
+  int failures = 0;  // Abfragen in Folge ohne Antwort
+  uint32_t failingSince = 0;
 
   for (;;) {
     if (otaRunning()) {
@@ -630,15 +652,23 @@ static void networkTask(void *) {
     if (xQueueReceive(commands, &c, pdMS_TO_TICKS(constrain(wait, 0, 500))) == pdTRUE) {
       if (c == Command::ShowLyrics || c == Command::HideLyrics) {
         lyricsWanted = c == Command::ShowLyrics;
+        if (!lyricsWanted) {
+          // Freigeben: die vielen kleinen Zeilen zerstueckeln den Speicher so, dass
+          // fuer TLS-Verbindungen (17 KB am Stueck) kaum noch Platz ist.
+          lyricsKey = "";
+          lyricsKind = Lyrics::Loading;
+          publishLyrics(nullptr);
+        }
         if (lyricsWanted && lyricsKind == Lyrics::Failed) lyricsKey = "";  // neuer Versuch
         updateLyrics();
         continue;
       }
       if (c >= Command::ShowWeather) {
         if (c == Command::ShowWeather || c == Command::HideWeather) weatherWanted = c == Command::ShowWeather;
-        else timetableWanted = c == Command::ShowTimetable;
+        else if (c == Command::ShowTimetable || c == Command::HideTimetable) timetableWanted = c == Command::ShowTimetable;
+        else footballWanted = c == Command::ShowFootball;
         // Beim Durchwischen nicht laden, wenn schon das naechste Kommando wartet
-        if (!uxQueueMessagesWaiting(commands)) updateExtras();
+        if (!spotifyCommandWaiting()) updateExtras();
         continue;
       }
       if ((int32_t)(backoffUntil - millis()) > 0) {
@@ -665,6 +695,20 @@ static void networkTask(void *) {
       Lock l;
       s = shared;
     }
+    if (s.status != Status::Error) {
+      failures = 0;
+    } else {
+      if (failures++ == 0) failingSince = millis();
+      if (millis() - failingSince > 10 * 60 * 1000) ESP.restart();
+      if (failures % 5 == 0) {  // Speicher freigeben und WLAN neu aufbauen
+        coverRelease = true;
+        WiFi.disconnect();
+        WiFi.begin(ssid.c_str(), pass.c_str());
+        lastBegin = millis();
+        vTaskDelay(pdMS_TO_TICKS(500));
+        continue;
+      }
+    }
     uint32_t interval = POLL_IDLE_MS;
     if (s.status == Status::AuthFailed) {
       interval = 60000;
@@ -677,6 +721,7 @@ static void networkTask(void *) {
       quickPolls--;
       interval = min<uint32_t>(interval, 1000);
     }
+    if (footballWanted && footballDue()) interval = 300;  // dort wird Seite fuer Seite geladen
     nextPoll = millis() + interval;
   }
 }
@@ -685,6 +730,7 @@ void spotifyBegin() {
   mutex = xSemaphoreCreateMutex();
   weatherBegin();
   timetableBegin();
+  footballBegin();
   commands = xQueueCreate(8, sizeof(Command));
   loadConfig();
   if (!ssid.length() || !clientId.length() || !refreshToken.length()) {

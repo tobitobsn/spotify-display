@@ -6,7 +6,7 @@
 
 enum class Status { NeedSetup, WifiConnecting, Connecting, AuthFailed, Error, Idle, Active };
 enum class Command : uint8_t { Next, Previous, TogglePlay, ShowLyrics, HideLyrics, ShowWeather, HideWeather,
-                               ShowTimetable, HideTimetable };
+                               ShowTimetable, HideTimetable, ShowFootball, HideFootball };
 
 // JPEG-Ablage in kleinen Stuecken. MALLOC_CAP_32BIT nutzt zuerst das IRAM (ca. 45 KB),
 // das malloc() nie vergibt. Dort sind nur 32-Bit-Zugriffe erlaubt, sonst stuerzt der
@@ -60,6 +60,7 @@ struct Lyrics {
 
 struct PlayerState {
   Status status = Status::WifiConnecting;
+  String error;             // bei Status::Error: Codes zur Fehlersuche
   String title;
   String artist;
   bool playing = false;
@@ -73,6 +74,8 @@ struct PlayerState {
 // Startet den Netzwerk-Task (WLAN, Token, Abfragen, Befehle).
 void spotifyBegin();
 void spotifySend(Command c);
+// Wartet ein Befehl? Lange Downloads brechen dann ab.
+bool spotifyCommandWaiting();
 
 // Kopiert den Zustand, falls er sich seit `version` geaendert hat.
 bool spotifyGetState(PlayerState &out, uint32_t &version);

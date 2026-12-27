@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Erzeugt spotify_display/opensans.h aus tools/fonts/OpenSans.ttf (benötigt Pillow).
 
-Jedes Zeichen wird mit 4 Bit Graustufen abgelegt (16 Stufen Kantenglättung).
+Jedes Zeichen wird mit 4 Bit Graustufen abgelegt (16 Stufen Kantenglättung). Auf 0 und 15
+folgt jeweils die Anzahl der Wiederholungen (0 bis 15), das spart ein Drittel Platz.
 """
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -27,9 +28,19 @@ def render(font, char):
     image = Image.new("L", (w, h))
     ImageDraw.Draw(image).text((-left, -top), char, 255, font=font, anchor="ls")
     values = [(p * 15 + 127) // 255 for p in image.tobytes()]
-    if len(values) % 2:
-        values.append(0)
-    return w, h, left, top, bytes(a << 4 | b for a, b in zip(values[::2], values[1::2]))
+    packed, i = [], 0
+    while i < len(values):
+        run = 1
+        if values[i] in (0, 15):
+            while run < 16 and i + run < len(values) and values[i + run] == values[i]:
+                run += 1
+            packed += [values[i], run - 1]
+        else:
+            packed.append(values[i])
+        i += run
+    if len(packed) % 2:
+        packed.append(0)
+    return w, h, left, top, bytes(a << 4 | b for a, b in zip(packed[::2], packed[1::2]))
 
 
 def main():

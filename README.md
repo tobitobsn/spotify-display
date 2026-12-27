@@ -9,7 +9,7 @@ und Pegelstände. Gesteuert wird per Touch. Läuft auf einem ESP32-Board mit 3,2
 |---|---|
 | nach links wischen | nächster Titel |
 | nach rechts wischen | vorheriger Titel |
-| hoch wischen | nächste Ansicht: Cover → Lyrics → Wetter → Stundenplan → Cover |
+| hoch wischen | nächste Ansicht: Cover → Lyrics → Wetter → Stundenplan → Fußball → Cover |
 | runter wischen | vorherige Ansicht |
 | tippen | Pause / Wiedergabe |
 
@@ -47,6 +47,18 @@ In `.env` eintragen und `python3 setup.py untis` starten:
 
 Es geht nur ein Konto mit eigenem WebUntis-Passwort, keine Anmeldung über Microsoft,
 Google oder die Schule (SSO).
+
+### Fußball
+
+Zeigt für SV Ried, Austria Wien und Vorwärts Steyr den Tabellenplatz mit Trend (gewonnene
+oder verlorene Plätze), das nächste Spiel und das letzte Ergebnis, während eines Spiels den Livestand. Ergebnisse stehen immer aus Sicht des Vereins (eigene
+Tore zuerst). Geladen wird nur bei offener Ansicht, alle 30 Minuten und bei einem laufenden
+Spiel jede Minute. Quelle: `vereine.oefb.at`; die Vereine stehen in `spotify_display/football.cpp`.
+
+Die Vereinswappen sind geschützt und deshalb nicht im Repository. `python3 tools/make_crests.py`
+(benötigt Pillow) lädt sie vor dem Bauen für den Eigengebrauch, samt allen
+Gegnern der Saison. Ohne sie erscheinen nur die Namen. Nach einer Auslosung oder zur neuen
+Saison das Skript und das Update erneut starten.
 
 ## Firmware aufspielen
 

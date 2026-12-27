@@ -1,3 +1,4 @@
 backup/
 build/
 .env
+spotify_display/crests.h
